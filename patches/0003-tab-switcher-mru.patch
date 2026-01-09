@@ -1,4 +1,4 @@
-From 405627f95dda65c30df4869f0647aa78bf0d090a Mon Sep 17 00:00:00 2001
+From fe8fc9eca7639a57db77b76019a317ef56e194b4 Mon Sep 17 00:00:00 2001
 From: Adam Snodgrass <overra@gmail.com>
 Date: Thu, 8 Jan 2026 08:17:10 -0600
 Subject: [PATCH] Add Arc-style MRU tab switcher for macOS
@@ -27,23 +27,23 @@ To enable: --enable-features=TabSwitcherMru
 Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
 ---
  chrome/app/chrome_command_ids.h               |   1 +
- chrome/browser/ui/BUILD.gn                    |  10 ++
+ chrome/browser/ui/BUILD.gn                    |  10 +
  .../browser/ui/browser_command_controller.cc  |  45 ++++-
  .../browser/ui/browser_command_controller.h   |  11 ++
  chrome/browser/ui/ui_features.cc              |   7 +
  chrome/browser/ui/ui_features.h               |   2 +
- .../tab_switcher/tab_switcher_bubble_view.cc  | 104 +++++++++++
+ .../tab_switcher/tab_switcher_bubble_view.cc  | 104 ++++++++++
  .../tab_switcher/tab_switcher_bubble_view.h   |  57 ++++++
- .../tab_switcher/tab_switcher_controller.cc   | 162 ++++++++++++++++++
- .../tab_switcher/tab_switcher_controller.h    |  92 ++++++++++
- .../tab_switcher/tab_switcher_event_filter.cc | 101 +++++++++++
+ .../tab_switcher/tab_switcher_controller.cc   | 177 ++++++++++++++++++
+ .../tab_switcher/tab_switcher_controller.h    |  92 +++++++++
+ .../tab_switcher/tab_switcher_event_filter.cc | 101 ++++++++++
  .../tab_switcher/tab_switcher_event_filter.h  |  56 ++++++
  .../tab_switcher/tab_switcher_mru_provider.cc |  76 ++++++++
  .../tab_switcher/tab_switcher_mru_provider.h  |  74 ++++++++
- .../tab_switcher_tab_item_view.cc             |  93 ++++++++++
- .../tab_switcher/tab_switcher_tab_item_view.h |  50 ++++++
+ .../tab_switcher_tab_item_view.cc             |  93 +++++++++
+ .../tab_switcher/tab_switcher_tab_item_view.h |  50 +++++
  ui/views/bubble/bubble_dialog_delegate_view.h |   5 +
- 17 files changed, 938 insertions(+), 8 deletions(-)
+ 17 files changed, 953 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
@@ -223,7 +223,7 @@ index ade9fb605855d..d3d274a5e1fe5 100644
  BASE_DECLARE_FEATURE(kTabOrganizationModelStrategy);
 diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
 new file mode 100644
-index 0000000000000..351d63de6cfb4
+index 0000000000000..2fcc2a162a2aa
 --- /dev/null
 +++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
 @@ -0,0 +1,104 @@
@@ -257,7 +257,7 @@ index 0000000000000..351d63de6cfb4
 +TabSwitcherBubbleView::TabSwitcherBubbleView(views::View* anchor_view,
 +                                             TabSwitcherController* controller)
 +    : BubbleDialogDelegateView(anchor_view,
-+                               views::BubbleBorder::TOP_CENTER,
++                               views::BubbleBorder::NONE,
 +                               views::BubbleBorder::STANDARD_SHADOW),
 +      controller_(controller) {
 +  // Configure bubble appearance.
@@ -396,10 +396,10 @@ index 0000000000000..2b6d38c86e269
 +#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_BUBBLE_VIEW_H_
 diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
 new file mode 100644
-index 0000000000000..6a0ba608892ad
+index 0000000000000..c38d1a861304b
 --- /dev/null
 +++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,177 @@
 +// Copyright 2025 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -412,6 +412,7 @@ index 0000000000000..6a0ba608892ad
 +#include "chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h"
 +#include "chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h"
 +#include "chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h"
++#include "ui/gfx/geometry/rect.h"
 +#include "ui/views/widget/widget.h"
 +
 +namespace tab_switcher {
@@ -542,9 +543,23 @@ index 0000000000000..6a0ba608892ad
 +
 +  bubble_view_ = bubble.get();
 +  bubble_widget_ = views::BubbleDialogDelegateView::CreateBubble(std::move(bubble));
++
++  // Show and size first so we can get accurate dimensions.
 +  bubble_widget_->Show();
-+  // Force size recalculation after show.
 +  bubble_view_->SizeToContents();
++
++  // Now center the bubble in the browser window.
++  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++  if (browser_view && bubble_widget_) {
++    gfx::Rect contents_bounds = browser_view->contents_container()->GetBoundsInScreen();
++    gfx::Size bubble_size = bubble_widget_->GetWindowBoundsInScreen().size();
++
++    // Calculate centered position.
++    int x = contents_bounds.x() + (contents_bounds.width() - bubble_size.width()) / 2;
++    int y = contents_bounds.y() + (contents_bounds.height() - bubble_size.height()) / 2;
++
++    bubble_widget_->SetBounds(gfx::Rect(x, y, bubble_size.width(), bubble_size.height()));
++  }
 +}
 +
 +void TabSwitcherController::Cleanup() {
