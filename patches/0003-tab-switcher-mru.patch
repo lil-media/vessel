@@ -1,4 +1,4 @@
-From 2e381f36cdce8cefd0e47826aa3411ee4e466e12 Mon Sep 17 00:00:00 2001
+From 405627f95dda65c30df4869f0647aa78bf0d090a Mon Sep 17 00:00:00 2001
 From: Adam Snodgrass <overra@gmail.com>
 Date: Thu, 8 Jan 2026 08:17:10 -0600
 Subject: [PATCH] Add Arc-style MRU tab switcher for macOS
@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
  chrome/app/chrome_command_ids.h               |   1 +
  chrome/browser/ui/BUILD.gn                    |  10 ++
  .../browser/ui/browser_command_controller.cc  |  45 ++++-
- .../browser/ui/browser_command_controller.h   |  10 ++
+ .../browser/ui/browser_command_controller.h   |  11 ++
  chrome/browser/ui/ui_features.cc              |   7 +
  chrome/browser/ui/ui_features.h               |   2 +
  .../tab_switcher/tab_switcher_bubble_view.cc  | 104 +++++++++++
@@ -42,7 +42,8 @@ Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
  .../tab_switcher/tab_switcher_mru_provider.h  |  74 ++++++++
  .../tab_switcher_tab_item_view.cc             |  93 ++++++++++
  .../tab_switcher/tab_switcher_tab_item_view.h |  50 ++++++
- 16 files changed, 932 insertions(+), 8 deletions(-)
+ ui/views/bubble/bubble_dialog_delegate_view.h |   5 +
+ 17 files changed, 938 insertions(+), 8 deletions(-)
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
@@ -55,22 +56,22 @@ Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
  create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h
 
 diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
-index 449bd7739e14f..f7a2db638bf57 100644
+index 650fa7987ac19..a8737665abd46 100644
 --- a/chrome/app/chrome_command_ids.h
 +++ b/chrome/app/chrome_command_ids.h
-@@ -83,6 +83,7 @@
- #define IDC_OPEN_IN_PWA_WINDOW          34053
+@@ -84,6 +84,7 @@
  #define IDC_MOVE_TAB_TO_NEW_WINDOW      34054
  #define IDC_NEW_SPLIT_TAB               34055
-+#define IDC_TAB_SWITCHER_SHOW           34056
+ #define IDC_TOGGLE_VERTICAL_TABS        34056
++#define IDC_TAB_SWITCHER_SHOW           34057
  
  // Web app window commands
  #define IDC_COPY_URL                    34060
 diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
-index 28ca0a42ae161..acece07b3103a 100644
+index c902ca32d6e99..0609dcc9ac35f 100644
 --- a/chrome/browser/ui/BUILD.gn
 +++ b/chrome/browser/ui/BUILD.gn
-@@ -4653,6 +4653,16 @@ static_library("ui") {
+@@ -4498,6 +4498,16 @@ static_library("ui") {
        "views/tabs/window_finder.h",
        "views/tabs/z_orderable_tab_container_element.cc",
        "views/tabs/z_orderable_tab_container_element.h",
@@ -88,18 +89,18 @@ index 28ca0a42ae161..acece07b3103a 100644
        "views/task_manager_search_bar_view.h",
        "views/task_manager_view.cc",
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
-index 24555cea8118e..ac078186de9d5 100644
+index 3453794630e66..8d0bbe6dc0542 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
-@@ -65,6 +65,7 @@
+@@ -72,6 +72,7 @@
  #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
  #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
  #include "chrome/browser/ui/ui_features.h"
 +#include "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h"
  #include "chrome/browser/ui/views/side_panel/side_panel_entry_id.h"
- #include "chrome/browser/ui/views/side_panel/side_panel_enums.h"
  #include "chrome/browser/ui/views/side_panel/side_panel_ui.h"
-@@ -555,17 +556,45 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -611,17 +612,45 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
        break;
      case IDC_SELECT_NEXT_TAB:
        base::RecordAction(base::UserMetricsAction("Accel_SelectNextTab"));
@@ -154,19 +155,20 @@ index 24555cea8118e..ac078186de9d5 100644
      case IDC_MOVE_TAB_NEXT:
        MoveTabNext(browser_);
 diff --git a/chrome/browser/ui/browser_command_controller.h b/chrome/browser/ui/browser_command_controller.h
-index f34c5f2d03801..fad2f34fdf3c3 100644
+index e216bd2f382e7..eed7a44801478 100644
 --- a/chrome/browser/ui/browser_command_controller.h
 +++ b/chrome/browser/ui/browser_command_controller.h
-@@ -5,6 +5,8 @@
+@@ -5,6 +5,9 @@
  #ifndef CHROME_BROWSER_UI_BROWSER_COMMAND_CONTROLLER_H_
  #define CHROME_BROWSER_UI_BROWSER_COMMAND_CONTROLLER_H_
  
 +#include <memory>
 +
- #include "base/gtest_prod_util.h"
++#include "base/gtest_prod_util.h"
  #include "base/memory/raw_ptr.h"
  #include "build/build_config.h"
-@@ -22,6 +24,10 @@
+ #include "chrome/browser/command_updater.h"
+@@ -22,6 +25,10 @@
  #include "ui/base/window_open_disposition.h"
  
  class Browser;
@@ -175,12 +177,12 @@ index f34c5f2d03801..fad2f34fdf3c3 100644
 +class TabSwitcherController;
 +}  // namespace tab_switcher
  class BrowserWindow;
+ class BrowserWindowInterface;
  class Profile;
- 
-@@ -254,6 +260,10 @@ class BrowserCommandController : public CommandUpdater,
-   // Callback subscription for listening to changes to the Glic window
-   // activation changes.
+@@ -262,6 +269,10 @@ class BrowserCommandController : public CommandUpdater,
    base::CallbackListSubscription glic_window_activation_subscription_;
+   // Callback subscription for listening to changes to the Glic FRE
+   base::CallbackListSubscription glic_fre_state_change_subscription_;
 +
 +  // Controller for the MRU tab switcher. Created when Ctrl+Tab is pressed
 +  // and destroyed when cycling completes.
@@ -189,28 +191,28 @@ index f34c5f2d03801..fad2f34fdf3c3 100644
  
  }  // namespace chrome
 diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
-index d04222489496c..76af7ab3666f0 100644
+index b6dd10de2809e..7367d5ce47cb9 100644
 --- a/chrome/browser/ui/ui_features.cc
 +++ b/chrome/browser/ui/ui_features.cc
-@@ -194,6 +194,13 @@ BASE_FEATURE(kTabstripDedupe,
-              "TabstripDedupe",
-              base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -258,6 +258,13 @@ BASE_FEATURE_PARAM(base::TimeDelta,
+ 
+ BASE_FEATURE(kTabstripDedupe, base::FEATURE_DISABLED_BY_DEFAULT);
  
 +// Enables the Arc browser-style tab switcher that shows on Ctrl+Tab,
 +// cycles through tabs in MRU order while Ctrl is held, and commits
 +// selection on Ctrl release.
 +BASE_FEATURE(kTabSwitcherMru,
 +             "TabSwitcherMru",
-+             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
 +
  bool IsTabstripDedupeEnabled() {
    return IsTabstripDeclutterEnabled() &&
           base::FeatureList::IsEnabled(features::kTabstripDedupe);
 diff --git a/chrome/browser/ui/ui_features.h b/chrome/browser/ui/ui_features.h
-index e0b006c2e26d7..44b6692b9fd09 100644
+index ade9fb605855d..d3d274a5e1fe5 100644
 --- a/chrome/browser/ui/ui_features.h
 +++ b/chrome/browser/ui/ui_features.h
-@@ -217,6 +217,8 @@ bool IsTabstripDeclutterEnabled();
+@@ -267,6 +267,8 @@ BASE_DECLARE_FEATURE_PARAM(base::TimeDelta,
  BASE_DECLARE_FEATURE(kTabstripDedupe);
  bool IsTabstripDedupeEnabled();
  
@@ -1144,6 +1146,29 @@ index 0000000000000..0891e00d8e720
 +}  // namespace tab_switcher
 +
 +#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_TAB_ITEM_VIEW_H_
+diff --git a/ui/views/bubble/bubble_dialog_delegate_view.h b/ui/views/bubble/bubble_dialog_delegate_view.h
+index 79895d2005590..bff939324ac8a 100644
+--- a/ui/views/bubble/bubble_dialog_delegate_view.h
++++ b/ui/views/bubble/bubble_dialog_delegate_view.h
+@@ -194,6 +194,10 @@ namespace webid {
+ class AccountSelectionBubbleView;
+ }
+ 
++namespace tab_switcher {
++class TabSwitcherBubbleView;
++}
++
+ namespace views {
+ 
+ class AnchorTestBubbleDialogDelegateView;
+@@ -885,6 +889,7 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
+   friend class ::user_education::HelpBubbleView;
+   friend class ::user_education::test::TestCustomHelpBubbleView;
+   friend class ::webid::AccountSelectionBubbleView;
++  friend class ::tab_switcher::TabSwitcherBubbleView;
+   friend class AnchorTestBubbleDialogDelegateView;
+   friend class FocusManagerTestBubbleDialogDelegateView;
+   friend class FrameViewTestBubbleDialogDelegateView;
 -- 
 2.50.1
 
