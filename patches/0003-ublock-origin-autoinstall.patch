@@ -1,0 +1,146 @@
+From 1a55b4cc68f8d933d7fc4462b2c9f88f18056b44 Mon Sep 17 00:00:00 2001
+From: Adam Snodgrass <overra@gmail.com>
+Date: Thu, 8 Jan 2026 21:29:26 -0600
+Subject: [PATCH] Add uBlock Origin auto-install on first run
+
+Automatically install uBlock Origin (MV2) from the Chrome Web Store
+on first run. This provides users with ad blocking out of the box
+while avoiding GPL licensing issues by downloading from the official
+Web Store.
+
+Implementation:
+- Add kDefaultExtensionUBlockOrigin feature flag (enabled by default)
+- Add uBlock Origin extension ID to initial_extensions on first run
+- Add uBlock Origin's hashed ID to MV2 exception list to allow
+  installation despite MV2 deprecation
+- Ensure ProcessInitialPreferences runs even without initial_prefs file
+
+The extension ID cjpalhdlnbpafiamejdnhcphjbkeiagm is added to the
+MV2 exception list using its SHA1 hash to exempt it from MV2
+deprecation blocking.
+
+Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
+---
+ chrome/browser/chrome_browser_main.cc         |  4 ++--
+ chrome/browser/first_run/first_run.cc         | 23 +++++++++++++++++++
+ .../browser/first_run/first_run_features.cc   |  2 ++
+ chrome/browser/first_run/first_run_features.h |  4 ++++
+ extensions/common/extension_features.cc       |  9 ++++++--
+ 5 files changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index f7a41b0c6e274..d8b29ddb38844 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -1111,12 +1111,12 @@ int ChromeBrowserMainParts::ApplyFirstRunPrefs() {
+ 
+   std::unique_ptr<installer::InitialPreferences> installer_initial_prefs =
+       startup_data_->chrome_feature_list_creator()->TakeInitialPrefs();
+-  if (!installer_initial_prefs)
+-    return content::RESULT_CODE_NORMAL_EXIT;
+ 
+   // On first run, we need to process the predictor preferences before the
+   // browser's profile_manager object is created, but after ResourceBundle
+   // is initialized.
++  // Note: We call ProcessInitialPreferences even without an initial_prefs file
++  // to allow default extensions (like uBlock Origin) to be installed.
+   first_run::ProcessInitialPreferencesResult pip_result =
+       first_run::ProcessInitialPreferences(user_data_dir_,
+                                            std::move(installer_initial_prefs),
+diff --git a/chrome/browser/first_run/first_run.cc b/chrome/browser/first_run/first_run.cc
+index 09ee879635ea5..d39ac37f2a9a1 100644
+--- a/chrome/browser/first_run/first_run.cc
++++ b/chrome/browser/first_run/first_run.cc
+@@ -311,6 +311,8 @@ void SetupInitialPrefsFromInstallPrefs(
+             install_prefs.GetInitialExtensionsList()) {
+       out_prefs->initial_extensions = initial_extensions->Clone();
+     }
++    // Note: uBlock Origin is added in ProcessInitialPreferences() so it
++    // works even when there's no initial_preferences file.
+   }
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+ 
+@@ -458,6 +460,27 @@ ProcessInitialPreferencesResult ProcessInitialPreferences(
+     internal::SetupInitialPrefsFromInstallPrefs(*initial_prefs, out_prefs);
+   }
+ 
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  // Add default extensions even when there's no initial_preferences file.
++  // This ensures uBlock Origin gets installed on first run regardless of
++  // whether an initial_preferences file exists.
++  if (base::FeatureList::IsEnabled(features::kInitialExternalExtensions) &&
++      base::FeatureList::IsEnabled(features::kDefaultExtensionUBlockOrigin)) {
++    constexpr char kUBlockOriginExtensionId[] = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
++    // Only add if not already present.
++    bool already_present = false;
++    for (const auto& ext : out_prefs->initial_extensions) {
++      if (ext.is_string() && ext.GetString() == kUBlockOriginExtensionId) {
++        already_present = true;
++        break;
++      }
++    }
++    if (!already_present) {
++      out_prefs->initial_extensions.Append(kUBlockOriginExtensionId);
++    }
++  }
++#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
++
+   return FIRST_RUN_PROCEED;
+ }
+ 
+diff --git a/chrome/browser/first_run/first_run_features.cc b/chrome/browser/first_run/first_run_features.cc
+index 11e991a20c1be..fa7a701ecea99 100644
+--- a/chrome/browser/first_run/first_run_features.cc
++++ b/chrome/browser/first_run/first_run_features.cc
+@@ -8,4 +8,6 @@ namespace features {
+ 
+ BASE_FEATURE(kBookmarksImportOnFirstRun, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++BASE_FEATURE(kDefaultExtensionUBlockOrigin, base::FEATURE_ENABLED_BY_DEFAULT);
++
+ }  // namespace features
+diff --git a/chrome/browser/first_run/first_run_features.h b/chrome/browser/first_run/first_run_features.h
+index c25f830a8f82f..3955adc163e9c 100644
+--- a/chrome/browser/first_run/first_run_features.h
++++ b/chrome/browser/first_run/first_run_features.h
+@@ -13,6 +13,10 @@ namespace features {
+ // browser first run.
+ BASE_DECLARE_FEATURE(kBookmarksImportOnFirstRun);
+ 
++// When enabled, automatically installs uBlock Origin from the Chrome Web Store
++// on first run. This uses the initial external extensions mechanism.
++BASE_DECLARE_FEATURE(kDefaultExtensionUBlockOrigin);
++
+ }  // namespace features
+ 
+ #endif  // CHROME_BROWSER_FIRST_RUN_FIRST_RUN_FEATURES_H_
+diff --git a/extensions/common/extension_features.cc b/extensions/common/extension_features.cc
+index 12a2728018318..77d0e207a3cd5 100644
+--- a/extensions/common/extension_features.cc
++++ b/extensions/common/extension_features.cc
+@@ -73,15 +73,20 @@ BASE_FEATURE(kExtensionIconVariants, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kExtensionManifestV2Unsupported, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++// Enabled by default to allow uBlock Origin exception list to be read.
+ BASE_FEATURE(kExtensionManifestV2ExceptionList,
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ BASE_FEATURE(kExtensionManifestV2Disabled, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++// uBlock Origin hashed extension ID for MV2 exception list.
++// Original ID: cjpalhdlnbpafiamejdnhcphjbkeiagm
++// Hashed ID: SHA1("cjpalhdlnbpafiamejdnhcphjbkeiagm") in hex uppercase
++// This allows uBlock Origin to be installed despite MV2 deprecation.
+ const base::FeatureParam<std::string> kExtensionManifestV2ExceptionListParam(
+     &kExtensionManifestV2ExceptionList,
+     /*name=*/"mv2_exception_list",
+-    /*default_value=*/"");
++    /*default_value=*/"FC5648DC799CA6A23C19004B2BF3348618D1E061");
+ 
+ BASE_FEATURE(kAllowLegacyMV2Extensions, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-- 
+2.50.1
+

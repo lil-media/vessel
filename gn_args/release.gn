@@ -1,0 +1,16 @@
+# Vessel Browser - Release Build Configuration
+# These args produce an optimized release build
+
+is_debug = false
+is_component_build = false
+symbol_level = 0
+blink_symbol_level = 0
+
+# Disable features not needed for release
+enable_nacl = false
+
+# Enable official build optimizations (optional, requires Google API keys)
+# is_official_build = true
+
+# macOS specific
+# mac_deployment_target = "10.15"

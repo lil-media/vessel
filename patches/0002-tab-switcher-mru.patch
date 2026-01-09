@@ -1,0 +1,1149 @@
+From 2e381f36cdce8cefd0e47826aa3411ee4e466e12 Mon Sep 17 00:00:00 2001
+From: Adam Snodgrass <overra@gmail.com>
+Date: Thu, 8 Jan 2026 08:17:10 -0600
+Subject: [PATCH] Add Arc-style MRU tab switcher for macOS
+
+Implements a visual tab switcher that appears on Ctrl+Tab, showing tabs
+in most-recently-used order. Users can cycle through tabs while holding
+Ctrl and pressing Tab repeatedly, with the selection committed on Ctrl
+release.
+
+Features:
+- MRU ordering based on WebContents::GetLastActiveTimeTicks()
+- Visual bubble with favicon and title for each tab
+- Keyboard navigation: Tab/Shift+Tab to cycle, Escape to cancel
+- Ctrl release commits selection and switches to selected tab
+- Feature flag kTabSwitcherMru (disabled by default)
+
+New files:
+- tab_switcher_controller: Lifecycle and coordination
+- tab_switcher_event_filter: Key event monitoring for Ctrl release
+- tab_switcher_bubble_view: Native Views bubble UI
+- tab_switcher_mru_provider: MRU tab sorting
+- tab_switcher_tab_item_view: Individual tab item rendering
+
+To enable: --enable-features=TabSwitcherMru
+
+Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
+---
+ chrome/app/chrome_command_ids.h               |   1 +
+ chrome/browser/ui/BUILD.gn                    |  10 ++
+ .../browser/ui/browser_command_controller.cc  |  45 ++++-
+ .../browser/ui/browser_command_controller.h   |  10 ++
+ chrome/browser/ui/ui_features.cc              |   7 +
+ chrome/browser/ui/ui_features.h               |   2 +
+ .../tab_switcher/tab_switcher_bubble_view.cc  | 104 +++++++++++
+ .../tab_switcher/tab_switcher_bubble_view.h   |  57 ++++++
+ .../tab_switcher/tab_switcher_controller.cc   | 162 ++++++++++++++++++
+ .../tab_switcher/tab_switcher_controller.h    |  92 ++++++++++
+ .../tab_switcher/tab_switcher_event_filter.cc | 101 +++++++++++
+ .../tab_switcher/tab_switcher_event_filter.h  |  56 ++++++
+ .../tab_switcher/tab_switcher_mru_provider.cc |  76 ++++++++
+ .../tab_switcher/tab_switcher_mru_provider.h  |  74 ++++++++
+ .../tab_switcher_tab_item_view.cc             |  93 ++++++++++
+ .../tab_switcher/tab_switcher_tab_item_view.h |  50 ++++++
+ 16 files changed, 932 insertions(+), 8 deletions(-)
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.cc
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.cc
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.cc
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h
+
+diff --git a/chrome/app/chrome_command_ids.h b/chrome/app/chrome_command_ids.h
+index 449bd7739e14f..f7a2db638bf57 100644
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -83,6 +83,7 @@
+ #define IDC_OPEN_IN_PWA_WINDOW          34053
+ #define IDC_MOVE_TAB_TO_NEW_WINDOW      34054
+ #define IDC_NEW_SPLIT_TAB               34055
++#define IDC_TAB_SWITCHER_SHOW           34056
+ 
+ // Web app window commands
+ #define IDC_COPY_URL                    34060
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 28ca0a42ae161..acece07b3103a 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -4653,6 +4653,16 @@ static_library("ui") {
+       "views/tabs/window_finder.h",
+       "views/tabs/z_orderable_tab_container_element.cc",
+       "views/tabs/z_orderable_tab_container_element.h",
++      "views/tab_switcher/tab_switcher_bubble_view.cc",
++      "views/tab_switcher/tab_switcher_bubble_view.h",
++      "views/tab_switcher/tab_switcher_controller.cc",
++      "views/tab_switcher/tab_switcher_controller.h",
++      "views/tab_switcher/tab_switcher_event_filter.cc",
++      "views/tab_switcher/tab_switcher_event_filter.h",
++      "views/tab_switcher/tab_switcher_mru_provider.cc",
++      "views/tab_switcher/tab_switcher_mru_provider.h",
++      "views/tab_switcher/tab_switcher_tab_item_view.cc",
++      "views/tab_switcher/tab_switcher_tab_item_view.h",
+       "views/task_manager_search_bar_view.cc",
+       "views/task_manager_search_bar_view.h",
+       "views/task_manager_view.cc",
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+index 24555cea8118e..ac078186de9d5 100644
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -65,6 +65,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_entry_id.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_enums.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_ui.h"
+@@ -555,17 +556,45 @@ bool BrowserCommandController::ExecuteCommandWithDisposition(
+       break;
+     case IDC_SELECT_NEXT_TAB:
+       base::RecordAction(base::UserMetricsAction("Accel_SelectNextTab"));
+-      SelectNextTab(
+-          browser_,
+-          TabStripUserGestureDetails(
+-              TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
++      if (base::FeatureList::IsEnabled(features::kTabSwitcherMru)) {
++        // Show MRU tab switcher instead of immediately switching.
++        // Only start cycling here - subsequent Tab presses are handled by
++        // the event filter to avoid double-handling.
++        if (!tab_switcher_controller_ ||
++            !tab_switcher_controller_->IsCycling()) {
++          tab_switcher_controller_ =
++              std::make_unique<tab_switcher::TabSwitcherController>(browser_);
++          tab_switcher_controller_->StartCycling();
++        }
++        // Already cycling - event filter handles subsequent Tab presses.
++      } else {
++        SelectNextTab(
++            browser_,
++            TabStripUserGestureDetails(
++                TabStripUserGestureDetails::GestureType::kKeyboard,
++                time_stamp));
++      }
+       break;
+     case IDC_SELECT_PREVIOUS_TAB:
+       base::RecordAction(base::UserMetricsAction("Accel_SelectPreviousTab"));
+-      SelectPreviousTab(
+-          browser_,
+-          TabStripUserGestureDetails(
+-              TabStripUserGestureDetails::GestureType::kKeyboard, time_stamp));
++      if (base::FeatureList::IsEnabled(features::kTabSwitcherMru)) {
++        // Show MRU tab switcher instead of immediately switching.
++        // Only start cycling here - subsequent Tab presses are handled by
++        // the event filter to avoid double-handling.
++        if (!tab_switcher_controller_ ||
++            !tab_switcher_controller_->IsCycling()) {
++          tab_switcher_controller_ =
++              std::make_unique<tab_switcher::TabSwitcherController>(browser_);
++          tab_switcher_controller_->StartCycling();
++        }
++        // Event filter handles Shift+Tab during cycling.
++      } else {
++        SelectPreviousTab(
++            browser_,
++            TabStripUserGestureDetails(
++                TabStripUserGestureDetails::GestureType::kKeyboard,
++                time_stamp));
++      }
+       break;
+     case IDC_MOVE_TAB_NEXT:
+       MoveTabNext(browser_);
+diff --git a/chrome/browser/ui/browser_command_controller.h b/chrome/browser/ui/browser_command_controller.h
+index f34c5f2d03801..fad2f34fdf3c3 100644
+--- a/chrome/browser/ui/browser_command_controller.h
++++ b/chrome/browser/ui/browser_command_controller.h
+@@ -5,6 +5,8 @@
+ #ifndef CHROME_BROWSER_UI_BROWSER_COMMAND_CONTROLLER_H_
+ #define CHROME_BROWSER_UI_BROWSER_COMMAND_CONTROLLER_H_
+ 
++#include <memory>
++
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
+@@ -22,6 +24,10 @@
+ #include "ui/base/window_open_disposition.h"
+ 
+ class Browser;
++
++namespace tab_switcher {
++class TabSwitcherController;
++}  // namespace tab_switcher
+ class BrowserWindow;
+ class Profile;
+ 
+@@ -254,6 +260,10 @@ class BrowserCommandController : public CommandUpdater,
+   // Callback subscription for listening to changes to the Glic window
+   // activation changes.
+   base::CallbackListSubscription glic_window_activation_subscription_;
++
++  // Controller for the MRU tab switcher. Created when Ctrl+Tab is pressed
++  // and destroyed when cycling completes.
++  std::unique_ptr<tab_switcher::TabSwitcherController> tab_switcher_controller_;
+ };
+ 
+ }  // namespace chrome
+diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
+index d04222489496c..76af7ab3666f0 100644
+--- a/chrome/browser/ui/ui_features.cc
++++ b/chrome/browser/ui/ui_features.cc
+@@ -194,6 +194,13 @@ BASE_FEATURE(kTabstripDedupe,
+              "TabstripDedupe",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
++// Enables the Arc browser-style tab switcher that shows on Ctrl+Tab,
++// cycles through tabs in MRU order while Ctrl is held, and commits
++// selection on Ctrl release.
++BASE_FEATURE(kTabSwitcherMru,
++             "TabSwitcherMru",
++             base::FEATURE_DISABLED_BY_DEFAULT);
++
+ bool IsTabstripDedupeEnabled() {
+   return IsTabstripDeclutterEnabled() &&
+          base::FeatureList::IsEnabled(features::kTabstripDedupe);
+diff --git a/chrome/browser/ui/ui_features.h b/chrome/browser/ui/ui_features.h
+index e0b006c2e26d7..44b6692b9fd09 100644
+--- a/chrome/browser/ui/ui_features.h
++++ b/chrome/browser/ui/ui_features.h
+@@ -217,6 +217,8 @@ bool IsTabstripDeclutterEnabled();
+ BASE_DECLARE_FEATURE(kTabstripDedupe);
+ bool IsTabstripDedupeEnabled();
+ 
++BASE_DECLARE_FEATURE(kTabSwitcherMru);
++
+ BASE_DECLARE_FEATURE(kTabOrganizationAppMenuItem);
+ 
+ BASE_DECLARE_FEATURE(kTabOrganizationModelStrategy);
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
+new file mode 100644
+index 0000000000000..351d63de6cfb4
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc
+@@ -0,0 +1,104 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h"
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/views/background.h"
++#include "ui/views/layout/box_layout.h"
++#include "ui/views/layout/box_layout_view.h"
++
++namespace tab_switcher {
++
++namespace {
++
++constexpr int kBubblePadding = 8;
++constexpr int kBubbleCornerRadius = 12;
++constexpr int kMaxVisibleItems = 8;
++constexpr int kItemHeight = 44;
++
++}  // namespace
++
++TabSwitcherBubbleView::TabSwitcherBubbleView(views::View* anchor_view,
++                                             TabSwitcherController* controller)
++    : BubbleDialogDelegateView(anchor_view,
++                               views::BubbleBorder::TOP_CENTER,
++                               views::BubbleBorder::STANDARD_SHADOW),
++      controller_(controller) {
++  // Configure bubble appearance.
++  SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
++  set_margins(gfx::Insets(kBubblePadding));
++  set_corner_radius(kBubbleCornerRadius);
++  SetCanActivate(false);
++
++  // Add a visible background.
++  SetBackground(views::CreateSolidBackground(SK_ColorWHITE));
++
++  // Set up a layout for the bubble itself.
++  SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kVertical));
++
++  // Create the items container with vertical layout.
++  items_container_ = AddChildView(
++      views::Builder<views::BoxLayoutView>()
++          .SetOrientation(views::BoxLayout::Orientation::kVertical)
++          .Build());
++}
++
++TabSwitcherBubbleView::~TabSwitcherBubbleView() = default;
++
++void TabSwitcherBubbleView::SetTabs(std::vector<TabInfo> tabs) {
++  tabs_ = std::move(tabs);
++  tab_items_.clear();
++
++  // Clear existing children.
++  items_container_->RemoveAllChildViews();
++
++  // Add tab items (limit to max visible).
++  size_t count = std::min(tabs_.size(), static_cast<size_t>(kMaxVisibleItems));
++  for (size_t i = 0; i < count; ++i) {
++    auto* item = items_container_->AddChildView(
++        std::make_unique<TabSwitcherTabItemView>(tabs_[i]));
++    tab_items_.push_back(item);
++  }
++
++  // Set preferred size based on item count.
++  int preferred_height = static_cast<int>(count) * kItemHeight + 2 * kBubblePadding;
++  items_container_->SetPreferredSize(gfx::Size(280, preferred_height));
++
++  UpdateSelection();
++
++  // Force layout update.
++  InvalidateLayout();
++}
++
++void TabSwitcherBubbleView::SetSelectedIndex(int index) {
++  if (selected_index_ == index) {
++    return;
++  }
++  selected_index_ = index;
++  UpdateSelection();
++}
++
++void TabSwitcherBubbleView::UpdateSelection() {
++  for (size_t i = 0; i < tab_items_.size(); ++i) {
++    bool should_select = static_cast<int>(i) == selected_index_;
++    tab_items_[i]->SetSelected(should_select);
++  }
++  // Force repaint of the entire container and bubble.
++  items_container_->InvalidateLayout();
++  items_container_->SchedulePaint();
++  InvalidateLayout();
++  SchedulePaint();
++}
++
++BEGIN_METADATA(TabSwitcherBubbleView)
++END_METADATA
++
++}  // namespace tab_switcher
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h b/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h
+new file mode 100644
+index 0000000000000..2b6d38c86e269
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h
+@@ -0,0 +1,57 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_BUBBLE_VIEW_H_
++#define CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_BUBBLE_VIEW_H_
++
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
++
++namespace views {
++class BoxLayoutView;
++}  // namespace views
++
++namespace tab_switcher {
++
++class TabSwitcherController;
++class TabSwitcherTabItemView;
++
++// Bubble view that displays tabs in MRU order for the tab switcher.
++class TabSwitcherBubbleView : public views::BubbleDialogDelegateView {
++  METADATA_HEADER(TabSwitcherBubbleView, views::BubbleDialogDelegateView)
++
++ public:
++  TabSwitcherBubbleView(views::View* anchor_view,
++                        TabSwitcherController* controller);
++  ~TabSwitcherBubbleView() override;
++
++  TabSwitcherBubbleView(const TabSwitcherBubbleView&) = delete;
++  TabSwitcherBubbleView& operator=(const TabSwitcherBubbleView&) = delete;
++
++  // Set the tabs to display.
++  void SetTabs(std::vector<TabInfo> tabs);
++
++  // Set the selected tab index (in MRU order).
++  void SetSelectedIndex(int index);
++
++  // Get the currently selected tab index.
++  int GetSelectedIndex() const { return selected_index_; }
++
++ private:
++  void UpdateSelection();
++
++  raw_ptr<TabSwitcherController> controller_;
++  raw_ptr<views::BoxLayoutView> items_container_ = nullptr;
++  std::vector<raw_ptr<TabSwitcherTabItemView>> tab_items_;
++  std::vector<TabInfo> tabs_;
++  int selected_index_ = 0;
++};
++
++}  // namespace tab_switcher
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_BUBBLE_VIEW_H_
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
+new file mode 100644
+index 0000000000000..6a0ba608892ad
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc
+@@ -0,0 +1,162 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h"
++
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h"
++#include "ui/views/widget/widget.h"
++
++namespace tab_switcher {
++
++TabSwitcherController::TabSwitcherController(Browser* browser)
++    : browser_(browser) {}
++
++TabSwitcherController::~TabSwitcherController() {
++  Cleanup();
++}
++
++bool TabSwitcherController::IsCycling() const {
++  return bubble_view_ != nullptr;
++}
++
++void TabSwitcherController::StartCycling() {
++  if (IsCycling()) {
++    return;
++  }
++
++  TabStripModel* tab_strip_model = GetTabStripModel();
++  if (!tab_strip_model || tab_strip_model->count() <= 1) {
++    // No point showing switcher with 0 or 1 tab.
++    return;
++  }
++
++  // Remember the original tab to restore on cancel.
++  original_tab_index_ = tab_strip_model->active_index();
++
++  // Create MRU provider.
++  mru_provider_ = std::make_unique<TabSwitcherMruProvider>(tab_strip_model);
++
++  // Start with the second most recent tab selected (index 1 in MRU list).
++  // Index 0 is the current tab.
++  selected_mru_index_ = 1;
++
++  // Create event filter to capture Ctrl release and Tab presses.
++  event_filter_ = TabSwitcherEventFilter::Create(this);
++
++  // Show the bubble.
++  ShowBubble();
++}
++
++void TabSwitcherController::HandleCycleTab(bool forward) {
++  if (!IsCycling() || !mru_provider_) {
++    return;
++  }
++
++  int tab_count = mru_provider_->GetTabCount();
++  if (tab_count <= 1) {
++    return;
++  }
++
++  if (forward) {
++    selected_mru_index_ = (selected_mru_index_ + 1) % tab_count;
++  } else {
++    selected_mru_index_ = (selected_mru_index_ - 1 + tab_count) % tab_count;
++  }
++
++  // Update the bubble selection.
++  if (bubble_view_) {
++    bubble_view_->SetSelectedIndex(selected_mru_index_);
++  }
++}
++
++void TabSwitcherController::CompleteCycling() {
++  if (!IsCycling()) {
++    return;
++  }
++
++  // Get the selected tab's index in the tab strip.
++  std::vector<TabInfo> tabs = mru_provider_->GetMruTabs();
++  if (selected_mru_index_ >= 0 &&
++      static_cast<size_t>(selected_mru_index_) < tabs.size()) {
++    int tab_index = tabs[selected_mru_index_].index;
++    TabStripModel* tab_strip_model = GetTabStripModel();
++    if (tab_strip_model && tab_strip_model->ContainsIndex(tab_index)) {
++      if (tab_strip_model->active_index() != tab_index) {
++        tab_strip_model->ActivateTabAt(tab_index);
++      }
++    }
++  }
++
++  Cleanup();
++}
++
++void TabSwitcherController::CancelCycling() {
++  if (!IsCycling()) {
++    return;
++  }
++
++  // Restore the original tab.
++  TabStripModel* tab_strip_model = GetTabStripModel();
++  if (tab_strip_model && tab_strip_model->ContainsIndex(original_tab_index_)) {
++    tab_strip_model->ActivateTabAt(original_tab_index_);
++  }
++
++  Cleanup();
++}
++
++views::View* TabSwitcherController::GetAnchorView() const {
++  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser_);
++  if (!browser_view) {
++    return nullptr;
++  }
++  // Anchor to the browser view's contents container for centered positioning.
++  return browser_view->contents_container();
++}
++
++TabStripModel* TabSwitcherController::GetTabStripModel() const {
++  return browser_ ? browser_->tab_strip_model() : nullptr;
++}
++
++void TabSwitcherController::ShowBubble() {
++  views::View* anchor_view = GetAnchorView();
++  if (!anchor_view) {
++    Cleanup();
++    return;
++  }
++
++  // Get MRU tabs for display.
++  std::vector<TabInfo> tabs = mru_provider_->GetMruTabs();
++
++  // Create the bubble view.
++  auto bubble = std::make_unique<TabSwitcherBubbleView>(anchor_view, this);
++  bubble->SetTabs(std::move(tabs));
++  bubble->SetSelectedIndex(selected_mru_index_);
++
++  bubble_view_ = bubble.get();
++  bubble_widget_ = views::BubbleDialogDelegateView::CreateBubble(std::move(bubble));
++  bubble_widget_->Show();
++  // Force size recalculation after show.
++  bubble_view_->SizeToContents();
++}
++
++void TabSwitcherController::Cleanup() {
++  event_filter_.reset();
++
++  if (bubble_widget_) {
++    bubble_widget_->Close();
++    bubble_widget_ = nullptr;
++  }
++  bubble_view_ = nullptr;
++
++  mru_provider_.reset();
++  original_tab_index_ = -1;
++  selected_mru_index_ = 0;
++}
++
++}  // namespace tab_switcher
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h b/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h
+new file mode 100644
+index 0000000000000..ff7dc5550cd67
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h
+@@ -0,0 +1,92 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_CONTROLLER_H_
++#define CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_CONTROLLER_H_
++
++#include <memory>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++
++class Browser;
++class TabStripModel;
++
++namespace views {
++class View;
++class Widget;
++}  // namespace views
++
++namespace tab_switcher {
++
++class TabSwitcherBubbleView;
++class TabSwitcherEventFilter;
++class TabSwitcherMruProvider;
++
++// Controls the tab switcher lifecycle. The tab switcher shows when Ctrl+Tab
++// is pressed, allows cycling through tabs in MRU order while Ctrl is held,
++// and commits the selection when Ctrl is released.
++class TabSwitcherController {
++ public:
++  explicit TabSwitcherController(Browser* browser);
++  ~TabSwitcherController();
++
++  TabSwitcherController(const TabSwitcherController&) = delete;
++  TabSwitcherController& operator=(const TabSwitcherController&) = delete;
++
++  // Returns true if the tab switcher is currently showing.
++  bool IsCycling() const;
++
++  // Start showing the tab switcher and begin cycling.
++  // Called when Ctrl+Tab is first pressed.
++  void StartCycling();
++
++  // Cycle to the next or previous tab.
++  // Called when Tab is pressed while Ctrl is held.
++  void HandleCycleTab(bool forward);
++
++  // Complete cycling and activate the selected tab.
++  // Called when Ctrl is released.
++  void CompleteCycling();
++
++  // Cancel cycling and return to the original tab.
++  // Called when Escape is pressed.
++  void CancelCycling();
++
++  // Returns the anchor view for the bubble (typically the tab strip).
++  views::View* GetAnchorView() const;
++
++  // Returns the tab strip model.
++  TabStripModel* GetTabStripModel() const;
++
++  base::WeakPtr<TabSwitcherController> GetWeakPtr() {
++    return weak_ptr_factory_.GetWeakPtr();
++  }
++
++ private:
++  // Creates and shows the bubble view.
++  void ShowBubble();
++
++  // Destroys the bubble view and event filter.
++  void Cleanup();
++
++  raw_ptr<Browser> browser_;
++  std::unique_ptr<TabSwitcherMruProvider> mru_provider_;
++  std::unique_ptr<TabSwitcherEventFilter> event_filter_;
++  // The bubble view is owned by its widget after CreateBubble().
++  raw_ptr<TabSwitcherBubbleView> bubble_view_ = nullptr;
++  raw_ptr<views::Widget> bubble_widget_ = nullptr;
++
++  // The tab index that was active when cycling started.
++  int original_tab_index_ = -1;
++
++  // The currently selected index in the MRU list (not the tab strip index).
++  int selected_mru_index_ = 0;
++
++  base::WeakPtrFactory<TabSwitcherController> weak_ptr_factory_{this};
++};
++
++}  // namespace tab_switcher
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_CONTROLLER_H_
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.cc
+new file mode 100644
+index 0000000000000..3212c0b5b8014
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.cc
+@@ -0,0 +1,101 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h"
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h"
++#include "ui/events/event.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/events/types/event_type.h"
++#include "ui/views/event_monitor.h"
++
++namespace tab_switcher {
++
++namespace {
++
++// Interval for repeated Tab key cycling (matches Ash window cycle).
++constexpr base::TimeDelta kRepeatInterval = base::Milliseconds(180);
++
++}  // namespace
++
++// static
++std::unique_ptr<TabSwitcherEventFilter> TabSwitcherEventFilter::Create(
++    TabSwitcherController* controller) {
++  return std::make_unique<TabSwitcherEventFilter>(controller);
++}
++
++TabSwitcherEventFilter::TabSwitcherEventFilter(
++    TabSwitcherController* controller)
++    : controller_(controller) {
++  // Monitor all key events application-wide.
++  event_monitor_ = views::EventMonitor::CreateApplicationMonitor(
++      this,
++      gfx::NativeWindow(),
++      {ui::EventType::kKeyPressed, ui::EventType::kKeyReleased});
++}
++
++TabSwitcherEventFilter::~TabSwitcherEventFilter() {
++  repeat_timer_.Stop();
++}
++
++void TabSwitcherEventFilter::OnEvent(const ui::Event& event) {
++  if (event.IsKeyEvent()) {
++    HandleKeyEvent(*event.AsKeyEvent());
++  }
++}
++
++void TabSwitcherEventFilter::HandleKeyEvent(const ui::KeyEvent& event) {
++  const ui::KeyboardCode key_code = event.key_code();
++  const ui::EventType event_type = event.type();
++
++  // Detect Ctrl release - complete cycling.
++  // On macOS, VKEY_CONTROL represents the Control key.
++  if (key_code == ui::VKEY_CONTROL &&
++      event_type == ui::EventType::kKeyReleased) {
++    repeat_timer_.Stop();
++    is_repeating_ = false;
++    controller_->CompleteCycling();
++    return;
++  }
++
++  // Handle Escape to cancel.
++  if (key_code == ui::VKEY_ESCAPE &&
++      event_type == ui::EventType::kKeyPressed) {
++    repeat_timer_.Stop();
++    is_repeating_ = false;
++    controller_->CancelCycling();
++    return;
++  }
++
++  // Handle Tab key for cycling.
++  if (key_code == ui::VKEY_TAB) {
++    if (event_type == ui::EventType::kKeyPressed) {
++      bool forward = !event.IsShiftDown();
++
++      if (event.is_repeat()) {
++        // Start repeat timer if not already running.
++        if (!is_repeating_) {
++          is_repeating_ = true;
++          repeat_timer_.Start(
++              FROM_HERE,
++              kRepeatInterval,
++              base::BindRepeating(&TabSwitcherController::HandleCycleTab,
++                                  controller_->GetWeakPtr(),
++                                  forward));
++        }
++      } else {
++        // Single press - cycle once.
++        is_repeating_ = false;
++        repeat_timer_.Stop();
++        controller_->HandleCycleTab(forward);
++      }
++    } else if (event_type == ui::EventType::kKeyReleased) {
++      // Stop repeating when Tab is released.
++      repeat_timer_.Stop();
++      is_repeating_ = false;
++    }
++  }
++}
++
++}  // namespace tab_switcher
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h b/chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h
+new file mode 100644
+index 0000000000000..341a4a2786e2c
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_event_filter.h
+@@ -0,0 +1,56 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_EVENT_FILTER_H_
++#define CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_EVENT_FILTER_H_
++
++#include <memory>
++
++#include "base/memory/raw_ptr.h"
++#include "base/timer/timer.h"
++#include "ui/events/event.h"
++#include "ui/events/event_observer.h"
++
++namespace views {
++class EventMonitor;
++}  // namespace views
++
++namespace tab_switcher {
++
++class TabSwitcherController;
++
++// Event filter that captures keyboard events for the tab switcher.
++// Detects Ctrl key release to complete cycling, Tab to cycle tabs,
++// and Escape to cancel.
++class TabSwitcherEventFilter : public ui::EventObserver {
++ public:
++  // Factory method to create platform-appropriate event filter.
++  static std::unique_ptr<TabSwitcherEventFilter> Create(
++      TabSwitcherController* controller);
++
++  explicit TabSwitcherEventFilter(TabSwitcherController* controller);
++  ~TabSwitcherEventFilter() override;
++
++  TabSwitcherEventFilter(const TabSwitcherEventFilter&) = delete;
++  TabSwitcherEventFilter& operator=(const TabSwitcherEventFilter&) = delete;
++
++  // ui::EventObserver:
++  void OnEvent(const ui::Event& event) override;
++
++ private:
++  void HandleKeyEvent(const ui::KeyEvent& event);
++
++  raw_ptr<TabSwitcherController> controller_;
++  std::unique_ptr<views::EventMonitor> event_monitor_;
++
++  // Timer for repeated Tab key handling (like Ash window cycle).
++  base::RepeatingTimer repeat_timer_;
++
++  // Track if we're currently repeating.
++  bool is_repeating_ = false;
++};
++
++}  // namespace tab_switcher
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_EVENT_FILTER_H_
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.cc
+new file mode 100644
+index 0000000000000..9af6805569062
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.cc
+@@ -0,0 +1,76 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h"
++
++#include <algorithm>
++
++#include "chrome/browser/favicon/favicon_utils.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "content/public/browser/web_contents.h"
++
++namespace tab_switcher {
++
++TabInfo::TabInfo() = default;
++TabInfo::TabInfo(const TabInfo& other) = default;
++TabInfo& TabInfo::operator=(const TabInfo& other) = default;
++TabInfo::TabInfo(TabInfo&& other) = default;
++TabInfo& TabInfo::operator=(TabInfo&& other) = default;
++TabInfo::~TabInfo() = default;
++
++TabSwitcherMruProvider::TabSwitcherMruProvider(TabStripModel* tab_strip_model)
++    : tab_strip_model_(tab_strip_model) {}
++
++TabSwitcherMruProvider::~TabSwitcherMruProvider() = default;
++
++std::vector<TabInfo> TabSwitcherMruProvider::GetMruTabs() const {
++  std::vector<TabInfo> tabs;
++  tabs.reserve(tab_strip_model_->count());
++
++  int active_index = tab_strip_model_->active_index();
++
++  for (int i = 0; i < tab_strip_model_->count(); ++i) {
++    content::WebContents* contents = tab_strip_model_->GetWebContentsAt(i);
++    if (!contents) {
++      continue;
++    }
++
++    TabInfo info;
++    info.index = i;
++    info.last_active_time = contents->GetLastActiveTimeTicks();
++    info.title = contents->GetTitle();
++    info.url = contents->GetVisibleURL();
++    info.pinned = tab_strip_model_->IsTabPinned(i);
++    info.group_id = tab_strip_model_->GetTabGroupForTab(i);
++
++    // Get favicon from tab.
++    gfx::Image favicon_image = favicon::TabFaviconFromWebContents(contents);
++    if (!favicon_image.IsEmpty()) {
++      info.favicon = favicon_image.AsImageSkia();
++    } else {
++      info.favicon = favicon::GetDefaultFavicon().AsImageSkia();
++    }
++
++    tabs.push_back(std::move(info));
++  }
++
++  // Sort by last_active_time descending (most recent first).
++  // But always ensure the currently active tab is first, regardless of timestamp.
++  std::sort(tabs.begin(), tabs.end(),
++            [active_index](const TabInfo& a, const TabInfo& b) {
++              // Active tab always comes first.
++              if (a.index == active_index) return true;
++              if (b.index == active_index) return false;
++              // Otherwise sort by last_active_time descending.
++              return a.last_active_time > b.last_active_time;
++            });
++
++  return tabs;
++}
++
++int TabSwitcherMruProvider::GetTabCount() const {
++  return tab_strip_model_->count();
++}
++
++}  // namespace tab_switcher
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h b/chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h
+new file mode 100644
+index 0000000000000..9e83d3d551647
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h
+@@ -0,0 +1,74 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_MRU_PROVIDER_H_
++#define CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_MRU_PROVIDER_H_
++
++#include <optional>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/time/time.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "ui/gfx/image/image_skia.h"
++#include "url/gurl.h"
++
++class TabStripModel;
++
++namespace tab_switcher {
++
++// Information about a tab for display in the tab switcher.
++struct TabInfo {
++  TabInfo();
++  TabInfo(const TabInfo& other);
++  TabInfo& operator=(const TabInfo& other);
++  TabInfo(TabInfo&& other);
++  TabInfo& operator=(TabInfo&& other);
++  ~TabInfo();
++
++  // Index in the TabStripModel.
++  int index = -1;
++
++  // Last time this tab was active.
++  base::TimeTicks last_active_time;
++
++  // Tab title.
++  std::u16string title;
++
++  // Tab URL.
++  GURL url;
++
++  // Favicon image.
++  gfx::ImageSkia favicon;
++
++  // Whether the tab is pinned.
++  bool pinned = false;
++
++  // Tab group if any.
++  std::optional<tab_groups::TabGroupId> group_id;
++};
++
++// Provides tabs sorted by most recently used order for the tab switcher.
++class TabSwitcherMruProvider {
++ public:
++  explicit TabSwitcherMruProvider(TabStripModel* tab_strip_model);
++  ~TabSwitcherMruProvider();
++
++  TabSwitcherMruProvider(const TabSwitcherMruProvider&) = delete;
++  TabSwitcherMruProvider& operator=(const TabSwitcherMruProvider&) = delete;
++
++  // Returns all tabs sorted by most recently used (most recent first).
++  // The currently active tab is included but will be first in the list.
++  std::vector<TabInfo> GetMruTabs() const;
++
++  // Returns the number of tabs.
++  int GetTabCount() const;
++
++ private:
++  raw_ptr<TabStripModel> tab_strip_model_;
++};
++
++}  // namespace tab_switcher
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_MRU_PROVIDER_H_
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.cc
+new file mode 100644
+index 0000000000000..82e8fe67a577f
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.cc
+@@ -0,0 +1,93 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h"
++
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/base/models/image_model.h"
++#include "ui/gfx/geometry/insets.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/views/background.h"
++#include "ui/views/controls/image_view.h"
++#include "ui/views/controls/label.h"
++#include "ui/views/layout/box_layout.h"
++
++namespace tab_switcher {
++
++namespace {
++
++constexpr int kFaviconSize = 16;
++constexpr int kItemPadding = 12;
++constexpr int kItemSpacing = 8;
++constexpr int kMaxTitleWidth = 200;
++constexpr int kCornerRadius = 8;
++
++}  // namespace
++
++TabSwitcherTabItemView::TabSwitcherTabItemView(const TabInfo& tab_info)
++    : tab_index_(tab_info.index) {
++  auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
++      views::BoxLayout::Orientation::kHorizontal,
++      gfx::Insets(kItemPadding),
++      kItemSpacing));
++  layout->set_cross_axis_alignment(
++      views::BoxLayout::CrossAxisAlignment::kCenter);
++
++  // Favicon.
++  auto favicon = std::make_unique<views::ImageView>();
++  favicon->SetImageSize(gfx::Size(kFaviconSize, kFaviconSize));
++  if (!tab_info.favicon.isNull()) {
++    favicon->SetImage(ui::ImageModel::FromImageSkia(tab_info.favicon));
++  }
++  favicon_view_ = AddChildView(std::move(favicon));
++
++  // Title - use explicit black color to be visible on white background.
++  auto title = std::make_unique<views::Label>(tab_info.title);
++  title->SetHorizontalAlignment(gfx::ALIGN_LEFT);
++  title->SetMaximumWidthSingleLine(kMaxTitleWidth);
++  title->SetElideBehavior(gfx::ELIDE_TAIL);
++  title->SetEnabledColor(SK_ColorBLACK);
++  title_label_ = AddChildView(std::move(title));
++
++  // Set a minimum height for each item.
++  SetPreferredSize(gfx::Size(280, kItemPadding * 2 + kFaviconSize));
++
++  UpdateBackground();
++}
++
++TabSwitcherTabItemView::~TabSwitcherTabItemView() = default;
++
++void TabSwitcherTabItemView::SetSelected(bool selected) {
++  if (is_selected_ == selected) {
++    return;
++  }
++  is_selected_ = selected;
++  UpdateBackground();
++  InvalidateLayout();
++  SchedulePaint();
++}
++
++void TabSwitcherTabItemView::UpdateBackground() {
++  if (is_selected_) {
++    // Use a visible blue highlight for selected item.
++    SetBackground(views::CreateRoundedRectBackground(
++        SkColorSetARGB(200, 66, 133, 244), kCornerRadius));
++    // Change text color to white for better contrast.
++    if (title_label_) {
++      title_label_->SetEnabledColor(SK_ColorWHITE);
++    }
++  } else {
++    SetBackground(nullptr);
++    // Reset text color to black.
++    if (title_label_) {
++      title_label_->SetEnabledColor(SK_ColorBLACK);
++    }
++  }
++}
++
++BEGIN_METADATA(TabSwitcherTabItemView)
++END_METADATA
++
++}  // namespace tab_switcher
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h b/chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h
+new file mode 100644
+index 0000000000000..0891e00d8e720
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_tab_item_view.h
+@@ -0,0 +1,50 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_TAB_ITEM_VIEW_H_
++#define CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_TAB_ITEM_VIEW_H_
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h"
++#include "ui/base/metadata/metadata_header_macros.h"
++#include "ui/views/view.h"
++
++namespace views {
++class ImageView;
++class Label;
++}  // namespace views
++
++namespace tab_switcher {
++
++// View representing a single tab item in the tab switcher.
++class TabSwitcherTabItemView : public views::View {
++  METADATA_HEADER(TabSwitcherTabItemView, views::View)
++
++ public:
++  explicit TabSwitcherTabItemView(const TabInfo& tab_info);
++  ~TabSwitcherTabItemView() override;
++
++  TabSwitcherTabItemView(const TabSwitcherTabItemView&) = delete;
++  TabSwitcherTabItemView& operator=(const TabSwitcherTabItemView&) = delete;
++
++  // Set whether this item is selected.
++  void SetSelected(bool selected);
++  bool IsSelected() const { return is_selected_; }
++
++  // Get the tab index in the tab strip.
++  int GetTabIndex() const { return tab_index_; }
++
++ private:
++  void UpdateBackground();
++
++  int tab_index_;
++  bool is_selected_ = false;
++
++  raw_ptr<views::ImageView> favicon_view_ = nullptr;
++  raw_ptr<views::Label> title_label_ = nullptr;
++};
++
++}  // namespace tab_switcher
++
++#endif  // CHROME_BROWSER_UI_VIEWS_TAB_SWITCHER_TAB_SWITCHER_TAB_ITEM_VIEW_H_
+-- 
+2.50.1
+

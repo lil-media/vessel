@@ -1,0 +1,12 @@
+# Vessel Browser - Debug Build Configuration
+# These args produce a debug build with symbols for development
+
+is_debug = true
+is_component_build = true
+symbol_level = 2
+
+# Disable features not needed
+enable_nacl = false
+
+# Faster incremental builds
+use_goma = false

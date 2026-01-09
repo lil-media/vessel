@@ -1,0 +1,111 @@
+From 7b62df1e07e77952cda7dcf92d3b553e0065d632 Mon Sep 17 00:00:00 2001
+From: Adam Snodgrass <overra@gmail.com>
+Date: Thu, 8 Jan 2026 21:29:13 -0600
+Subject: [PATCH] Add macOS 15.5 SDK compatibility workarounds
+
+Add preprocessor workarounds for deprecated/removed symbols in the
+macOS 15.5 SDK (Xcode 16.4):
+- kCGImageByteOrder32Host -> kCGImageByteOrder32Little
+- kCGBitmapByteOrderInfoMask -> kCGBitmapByteOrderMask
+- CGDirectDisplayID property availability check
+
+Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
+---
+ .../browser/media/webrtc/window_icon_util_mac.mm   | 14 ++++++++++++++
+ skia/ext/skia_utils_mac.mm                         | 11 +++++++++++
+ .../platform/mac/graphics_context_canvas.mm        | 11 +++++++++++
+ ui/display/mac/screen_utils_mac.mm                 |  7 ++++++-
+ 4 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/chrome/browser/media/webrtc/window_icon_util_mac.mm b/chrome/browser/media/webrtc/window_icon_util_mac.mm
+index c37b753c6aaf3..263ed007d6581 100644
+--- a/chrome/browser/media/webrtc/window_icon_util_mac.mm
++++ b/chrome/browser/media/webrtc/window_icon_util_mac.mm
+@@ -6,6 +6,20 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ 
++// Workaround: kCGBitmapByteOrderInfoMask was renamed in newer macOS SDKs.
++#ifndef kCGBitmapByteOrderInfoMask
++#define kCGBitmapByteOrderInfoMask kCGBitmapByteOrderMask
++#endif
++
++// Workaround: kCGImageByteOrder32Host was removed in newer macOS SDKs.
++#ifndef kCGImageByteOrder32Host
++#if __LITTLE_ENDIAN__
++#define kCGImageByteOrder32Host kCGImageByteOrder32Little
++#else
++#define kCGImageByteOrder32Host kCGImageByteOrder32Big
++#endif
++#endif
++
+ #include "base/apple/foundation_util.h"
+ #include "base/apple/scoped_cftyperef.h"
+ #include "base/feature_list.h"
+diff --git a/skia/ext/skia_utils_mac.mm b/skia/ext/skia_utils_mac.mm
+index 0da7d8e323d9e..0e56f61b57592 100644
+--- a/skia/ext/skia_utils_mac.mm
++++ b/skia/ext/skia_utils_mac.mm
+@@ -10,6 +10,17 @@
+ #include "skia/ext/skia_utils_mac.h"
+ 
+ #import <AppKit/AppKit.h>
++
++// Workaround: kCGImageByteOrder32Host was removed in newer macOS SDKs.
++// On little-endian systems (all Apple Silicon and Intel Macs), it equals
++// kCGImageByteOrder32Little.
++#ifndef kCGImageByteOrder32Host
++#if __LITTLE_ENDIAN__
++#define kCGImageByteOrder32Host kCGImageByteOrder32Little
++#else
++#define kCGImageByteOrder32Host kCGImageByteOrder32Big
++#endif
++#endif
+ #include <stdint.h>
+ 
+ #include <memory>
+diff --git a/third_party/blink/renderer/platform/mac/graphics_context_canvas.mm b/third_party/blink/renderer/platform/mac/graphics_context_canvas.mm
+index 9234de2adf65a..8bbbef3b3db47 100644
+--- a/third_party/blink/renderer/platform/mac/graphics_context_canvas.mm
++++ b/third_party/blink/renderer/platform/mac/graphics_context_canvas.mm
+@@ -7,6 +7,17 @@
+ #import <AppKit/AppKit.h>
+ #import <CoreGraphics/CoreGraphics.h>
+ 
++// Workaround: kCGImageByteOrder32Host was removed in newer macOS SDKs.
++// On little-endian systems (all Apple Silicon and Intel Macs), it equals
++// kCGImageByteOrder32Little.
++#ifndef kCGImageByteOrder32Host
++#if __LITTLE_ENDIAN__
++#define kCGImageByteOrder32Host kCGImageByteOrder32Little
++#else
++#define kCGImageByteOrder32Host kCGImageByteOrder32Big
++#endif
++#endif
++
+ #include "base/apple/scoped_cftyperef.h"
+ #include "cc/paint/paint_canvas.h"
+ #include "skia/ext/skia_utils_mac.h"
+diff --git a/ui/display/mac/screen_utils_mac.mm b/ui/display/mac/screen_utils_mac.mm
+index 255c74da9112c..557a591e9dfa5 100644
+--- a/ui/display/mac/screen_utils_mac.mm
++++ b/ui/display/mac/screen_utils_mac.mm
+@@ -9,9 +9,14 @@ namespace display {
+ NSScreen* GetNSScreenFromDisplayID(CGDirectDisplayID display_id) {
+   for (NSScreen* screen in NSScreen.screens) {
+     CGDirectDisplayID screen_display_id = kCGNullDirectDisplay;
++    // CGDirectDisplayID property is only available in macOS 26+ SDK.
++    // Use the legacy deviceDescription method for older SDKs.
++#if defined(__MAC_26_0)
+     if (@available(macOS 26, *)) {
+       screen_display_id = screen.CGDirectDisplayID;
+-    } else {
++    } else
++#endif
++    {
+       screen_display_id =
+           [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+     }
+-- 
+2.50.1
+
