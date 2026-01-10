@@ -1,0 +1,23 @@
+# Vessel Browser - AddressSanitizer Build Configuration
+# Use this build to detect memory errors (use-after-free, buffer overflow, etc.)
+#
+# Build:
+#   gn gen out/asan --args="import(\"//path/to/vessel-browser/gn_args/asan.gn\")"
+#   autoninja -C out/asan chrome
+#
+# Run:
+#   ./out/asan/Chromium.app/Contents/MacOS/Chromium --no-sandbox
+
+is_asan = true
+is_debug = false  # Release build with ASan (faster than debug+ASan)
+is_component_build = true  # Faster builds
+
+# Good stack traces
+enable_full_stack_frames_for_profiling = true
+symbol_level = 1
+
+# Disable features not needed
+enable_nacl = false
+
+# Faster incremental builds
+use_goma = false

@@ -1,0 +1,145 @@
+name: Patch Validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - 'CHROMIUM_VERSION'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - 'CHROMIUM_VERSION'
+  workflow_dispatch:  # Allow manual trigger
+  schedule:
+    # Run weekly to catch upstream Chromium changes
+    - cron: '0 0 * * 0'
+
+jobs:
+  validate-patches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Vessel
+        uses: actions/checkout@v4
+
+      - name: Parse Chromium Version
+        id: chromium
+        run: |
+          COMMIT=$(grep '^CHROMIUM_COMMIT=' CHROMIUM_VERSION | cut -d= -f2)
+          echo "commit=$COMMIT" >> $GITHUB_OUTPUT
+          echo "Chromium commit: $COMMIT"
+
+      - name: Shallow Clone Chromium
+        run: |
+          echo "Cloning Chromium (shallow)..."
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://chromium.googlesource.com/chromium/src.git \
+            chromium-src
+          cd chromium-src
+
+          # Fetch the specific commit
+          echo "Fetching commit ${{ steps.chromium.outputs.commit }}..."
+          git fetch --depth 1 origin ${{ steps.chromium.outputs.commit }}
+          git checkout ${{ steps.chromium.outputs.commit }}
+
+      - name: Apply Patches
+        run: |
+          cd chromium-src
+          echo "Applying Vessel patches..."
+
+          # Read patch series and apply each
+          while IFS= read -r patch; do
+            # Skip empty lines and comments
+            [[ -z "$patch" || "$patch" =~ ^# ]] && continue
+
+            echo "----------------------------------------"
+            echo "Applying: $patch"
+            echo "----------------------------------------"
+
+            if git apply --check "../patches/$patch" 2>/dev/null; then
+              git apply "../patches/$patch"
+              echo "✓ Successfully applied: $patch"
+            else
+              echo "✗ Failed to apply: $patch"
+              echo ""
+              echo "Patch details:"
+              git apply --check "../patches/$patch" 2>&1 || true
+              exit 1
+            fi
+          done < ../patches/series
+
+          echo ""
+          echo "========================================"
+          echo "✓ All patches applied successfully!"
+          echo "========================================"
+
+      - name: Verify Patched Files Exist
+        run: |
+          cd chromium-src
+          echo "Verifying key patched files..."
+
+          # Check tab switcher files
+          for f in \
+            "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.cc" \
+            "chrome/browser/ui/views/tab_switcher/tab_switcher_bubble_view.cc" \
+            "chrome/browser/ui/ui_features.cc"
+          do
+            if [ -f "$f" ]; then
+              echo "✓ $f"
+            else
+              echo "✗ Missing: $f"
+              exit 1
+            fi
+          done
+
+          echo ""
+          echo "All patched files verified!"
+
+  # Optional: Test patch application against newer Chromium
+  test-newer-chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true  # Don't fail the whole workflow
+
+    steps:
+      - name: Checkout Vessel
+        uses: actions/checkout@v4
+
+      - name: Clone Chromium HEAD
+        run: |
+          echo "Cloning Chromium main branch (shallow)..."
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://chromium.googlesource.com/chromium/src.git \
+            chromium-src
+          cd chromium-src
+          echo "Chromium HEAD: $(git rev-parse HEAD)"
+
+      - name: Test Patches Against HEAD
+        run: |
+          cd chromium-src
+          echo "Testing patches against Chromium HEAD..."
+
+          FAILED=0
+          while IFS= read -r patch; do
+            [[ -z "$patch" || "$patch" =~ ^# ]] && continue
+
+            if git apply --check "../patches/$patch" 2>/dev/null; then
+              echo "✓ $patch"
+            else
+              echo "✗ $patch (may need updating)"
+              FAILED=1
+            fi
+          done < ../patches/series
+
+          if [ $FAILED -eq 1 ]; then
+            echo ""
+            echo "⚠️  Some patches may need updating for newer Chromium"
+            exit 1
+          fi
+
+          echo ""
+          echo "✓ All patches compatible with Chromium HEAD!"
