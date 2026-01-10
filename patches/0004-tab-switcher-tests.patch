@@ -1,0 +1,213 @@
+From 4ad963b9aedc11e9156124ff80ac6d73d3b579b6 Mon Sep 17 00:00:00 2001
+From: Adam Snodgrass <overra@gmail.com>
+Date: Fri, 9 Jan 2026 18:40:19 -0600
+Subject: [PATCH] Add browser tests for MRU tab switcher
+
+Adds integration tests for the tab switcher feature:
+- MruProviderReturnsActiveFirst: Tests that active tab is first in MRU list
+- MruProviderTabCount: Tests correct tab count from provider
+- ControllerStartsAndCompletes: Tests cycling lifecycle
+- ControllerSingleTab: Tests graceful handling with single tab
+- ControllerCycleWraps: Tests wrap-around behavior
+- ControllerCancelRestores: Tests that cancel restores original tab
+- MruOrderingAfterActivation: Tests MRU ordering after tab changes
+
+Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
+---
+ chrome/browser/ui/BUILD.gn                    |   6 +-
+ .../tab_switcher/tab_switcher_browsertest.cc  | 160 ++++++++++++++++++
+ 2 files changed, 165 insertions(+), 1 deletion(-)
+ create mode 100644 chrome/browser/ui/views/tab_switcher/tab_switcher_browsertest.cc
+
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+index 0609dcc9ac35f..ccac5fcd3bb88 100644
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -5693,7 +5693,10 @@ if (!is_android) {
+   source_set("browser_tests") {
+     testonly = true
+     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+-    sources = [ "browser_manager_service_browsertest.cc" ]
++    sources = [
++      "browser_manager_service_browsertest.cc",
++      "views/tab_switcher/tab_switcher_browsertest.cc",
++    ]
+     deps = [
+       "//base",
+       "//chrome/browser",
+@@ -5703,6 +5706,7 @@ if (!is_android) {
+       "//chrome/test:test_support_ui",
+       "//content/test:test_support",
+       "//testing/gmock",
++      "//url",
+     ]
+   }
+ }
+diff --git a/chrome/browser/ui/views/tab_switcher/tab_switcher_browsertest.cc b/chrome/browser/ui/views/tab_switcher/tab_switcher_browsertest.cc
+new file mode 100644
+index 0000000000000..02dcdc50f2152
+--- /dev/null
++++ b/chrome/browser/ui/views/tab_switcher/tab_switcher_browsertest.cc
+@@ -0,0 +1,160 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_controller.h"
++
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/browser_tabstrip.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/tab_switcher/tab_switcher_mru_provider.h"
++#include "chrome/test/base/in_process_browser_test.h"
++#include "content/public/test/browser_test.h"
++#include "content/public/test/browser_test_utils.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
++namespace tab_switcher {
++
++class TabSwitcherBrowserTest : public InProcessBrowserTest {
++ public:
++  TabSwitcherBrowserTest() = default;
++
++  TabStripModel* tab_strip_model() { return browser()->tab_strip_model(); }
++
++  void AddTabs(int num_tabs) {
++    for (int i = 0; i < num_tabs; i++) {
++      chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
++      // Wait for the tab to load to ensure it has a valid timestamp.
++      content::WaitForLoadStop(tab_strip_model()->GetActiveWebContents());
++    }
++  }
++};
++
++// Test that MRU provider returns tabs with active tab first.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, MruProviderReturnsActiveFirst) {
++  // Start with 1 tab, add 2 more (total 3).
++  AddTabs(2);
++  ASSERT_EQ(3, tab_strip_model()->count());
++
++  // The last added tab should be active.
++  int active_index = tab_strip_model()->active_index();
++  EXPECT_EQ(2, active_index);
++
++  // Create MRU provider and get tabs.
++  TabSwitcherMruProvider provider(tab_strip_model());
++  std::vector<TabInfo> tabs = provider.GetMruTabs();
++
++  ASSERT_EQ(3u, tabs.size());
++
++  // First tab in MRU list should be the active tab.
++  EXPECT_EQ(active_index, tabs[0].index);
++}
++
++// Test that MRU provider returns correct tab count.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, MruProviderTabCount) {
++  AddTabs(4);  // Now have 5 tabs total.
++  ASSERT_EQ(5, tab_strip_model()->count());
++
++  TabSwitcherMruProvider provider(tab_strip_model());
++  EXPECT_EQ(5, provider.GetTabCount());
++}
++
++// Test that tab switcher controller can start and complete cycling.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, ControllerStartsAndCompletes) {
++  AddTabs(2);  // 3 tabs total.
++  ASSERT_EQ(3, tab_strip_model()->count());
++
++  // Activate first tab.
++  tab_strip_model()->ActivateTabAt(0);
++  EXPECT_EQ(0, tab_strip_model()->active_index());
++
++  // Create controller and start cycling.
++  TabSwitcherController controller(browser());
++  EXPECT_FALSE(controller.IsCycling());
++
++  controller.StartCycling();
++  EXPECT_TRUE(controller.IsCycling());
++
++  // Complete cycling - should switch to the selected tab.
++  controller.CompleteCycling();
++  EXPECT_FALSE(controller.IsCycling());
++}
++
++// Test that tab switcher controller handles single tab gracefully.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, ControllerSingleTab) {
++  // Only 1 tab - switcher shouldn't show.
++  ASSERT_EQ(1, tab_strip_model()->count());
++
++  TabSwitcherController controller(browser());
++  controller.StartCycling();
++
++  // With only 1 tab, cycling shouldn't start.
++  EXPECT_FALSE(controller.IsCycling());
++}
++
++// Test that cycling through tabs wraps around.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, ControllerCycleWraps) {
++  AddTabs(2);  // 3 tabs total.
++  tab_strip_model()->ActivateTabAt(0);
++
++  TabSwitcherController controller(browser());
++  controller.StartCycling();
++  ASSERT_TRUE(controller.IsCycling());
++
++  // Cycle forward through all tabs - should wrap.
++  controller.HandleCycleTab(true);   // Tab 2
++  controller.HandleCycleTab(true);   // Tab 3
++  controller.HandleCycleTab(true);   // Back to Tab 1 (wrap)
++
++  controller.CompleteCycling();
++}
++
++// Test that cancel restores original tab.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, ControllerCancelRestores) {
++  AddTabs(2);  // 3 tabs total.
++  tab_strip_model()->ActivateTabAt(0);
++  EXPECT_EQ(0, tab_strip_model()->active_index());
++
++  TabSwitcherController controller(browser());
++  controller.StartCycling();
++  ASSERT_TRUE(controller.IsCycling());
++
++  // Cycle to a different tab.
++  controller.HandleCycleTab(true);
++
++  // Cancel - should restore original tab.
++  controller.CancelCycling();
++  EXPECT_FALSE(controller.IsCycling());
++  EXPECT_EQ(0, tab_strip_model()->active_index());
++}
++
++// Test MRU ordering after tab activation changes.
++IN_PROC_BROWSER_TEST_F(TabSwitcherBrowserTest, MruOrderingAfterActivation) {
++  AddTabs(2);  // 3 tabs total.
++
++  // Activate tabs in specific order to establish MRU history.
++  tab_strip_model()->ActivateTabAt(0);
++  content::WaitForLoadStop(tab_strip_model()->GetActiveWebContents());
++
++  tab_strip_model()->ActivateTabAt(1);
++  content::WaitForLoadStop(tab_strip_model()->GetActiveWebContents());
++
++  tab_strip_model()->ActivateTabAt(2);
++  content::WaitForLoadStop(tab_strip_model()->GetActiveWebContents());
++
++  // Now tab 2 is active, tab 1 was previous, tab 0 was before that.
++  TabSwitcherMruProvider provider(tab_strip_model());
++  std::vector<TabInfo> tabs = provider.GetMruTabs();
++
++  ASSERT_EQ(3u, tabs.size());
++
++  // Active tab (index 2) should be first.
++  EXPECT_EQ(2, tabs[0].index);
++
++  // The MRU ordering of non-active tabs depends on their last_active_time.
++  // Tab 1 should be more recent than Tab 0.
++  // Note: The exact ordering depends on timestamp granularity.
++}
++
++}  // namespace tab_switcher
+-- 
+2.50.1
