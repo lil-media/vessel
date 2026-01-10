@@ -10,12 +10,21 @@ This guide covers testing and profiling strategies for Vessel browser developmen
 ```bash
 cd ~/chromium/src
 autoninja -C out/Default unit_tests
-./out/Default/unit_tests --gtest_filter="TabSwitcher*:MruProvider*"
+./out/Default/unit_tests --gtest_filter="UBlockOriginInstallerTest*"
 ```
 
 ### Run Browser Tests
 ```bash
 autoninja -C out/Default browser_tests
+./out/Default/browser_tests --gtest_filter="TabSwitcherBrowserTest*"
+```
+
+### Run All Vessel Tests
+```bash
+# Unit tests (5 tests)
+./out/Default/unit_tests --gtest_filter="UBlockOriginInstallerTest*"
+
+# Browser tests (7 tests)
 ./out/Default/browser_tests --gtest_filter="TabSwitcherBrowserTest*"
 ```
 
@@ -43,21 +52,36 @@ Triggered on:
 Fast, isolated tests for custom logic.
 
 **Vessel test files:**
-- `chrome/browser/ui/views/tab_switcher/*_unittest.cc`
-- `chrome/browser/first_run/*_unittest.cc`
+- `chrome/browser/first_run/ublock_origin_installer_unittest.cc` (5 tests)
 
-**Run specific tests:**
+**UBlockOriginInstallerTest tests:**
+- `AddsUBlockOriginWhenFeaturesEnabled` - Verifies uBlock added when features enabled
+- `DoesNotAddWhenUBlockFeatureDisabled` - Verifies uBlock NOT added when feature disabled
+- `DoesNotAddWhenInitialExternalExtensionsDisabled` - Verifies dependency on external extensions
+- `DoesNotDuplicateIfAlreadyPresent` - Verifies no duplicate entries
+- `PreservesOtherExtensions` - Verifies other extensions preserved
+
+**Run:**
 ```bash
-./out/Default/unit_tests --gtest_filter="TabSwitcherMruProviderTest*"
+./out/Default/unit_tests --gtest_filter="UBlockOriginInstallerTest*"
 ```
 
 ### Tier 3: Browser Tests
 Integration tests with full browser instance.
 
 **Vessel test files:**
-- `chrome/browser/ui/views/tab_switcher/*_browsertest.cc`
+- `chrome/browser/ui/views/tab_switcher/tab_switcher_browsertest.cc` (7 tests)
 
-**Run specific tests:**
+**TabSwitcherBrowserTest tests:**
+- `MruProviderReturnsActiveFirst` - Active tab is first in MRU list
+- `MruProviderTabCount` - Correct tab count from provider
+- `ControllerStartsAndCompletes` - Cycling lifecycle works
+- `ControllerSingleTab` - Single tab handled gracefully
+- `ControllerCycleWraps` - Wrap-around behavior works
+- `ControllerCancelRestores` - Cancel restores original tab
+- `MruOrderingAfterActivation` - MRU ordering after tab changes
+
+**Run:**
 ```bash
 ./out/Default/browser_tests --gtest_filter="TabSwitcherBrowserTest*"
 ```
