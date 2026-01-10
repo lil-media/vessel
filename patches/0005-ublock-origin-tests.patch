@@ -1,0 +1,202 @@
+From 80e783e10969acd86fb2b160a3ae6912b9a60e97 Mon Sep 17 00:00:00 2001
+From: Adam Snodgrass <overra@gmail.com>
+Date: Fri, 9 Jan 2026 18:51:45 -0600
+Subject: [PATCH] Add unit tests for uBlock Origin auto-install
+
+Tests the uBlock Origin installation logic in ProcessInitialPreferences:
+- AddsUBlockOriginWhenFeaturesEnabled: Verifies uBlock Origin is added
+  to initial_extensions when both kInitialExternalExtensions and
+  kDefaultExtensionUBlockOrigin features are enabled
+- DoesNotAddWhenUBlockFeatureDisabled: Verifies uBlock Origin is NOT
+  added when kDefaultExtensionUBlockOrigin is disabled
+- DoesNotAddWhenInitialExternalExtensionsDisabled: Verifies uBlock
+  Origin is NOT added when kInitialExternalExtensions is disabled
+- DoesNotDuplicateIfAlreadyPresent: Verifies uBlock Origin is not
+  duplicated if already in the extensions list
+- PreservesOtherExtensions: Verifies other extensions in the list
+  are preserved when adding uBlock Origin
+
+Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
+---
+ .../ublock_origin_installer_unittest.cc       | 157 ++++++++++++++++++
+ chrome/test/BUILD.gn                          |   1 +
+ 2 files changed, 158 insertions(+)
+ create mode 100644 chrome/browser/first_run/ublock_origin_installer_unittest.cc
+
+diff --git a/chrome/browser/first_run/ublock_origin_installer_unittest.cc b/chrome/browser/first_run/ublock_origin_installer_unittest.cc
+new file mode 100644
+index 0000000000000..b6ec385529bae
+--- /dev/null
++++ b/chrome/browser/first_run/ublock_origin_installer_unittest.cc
+@@ -0,0 +1,157 @@
++// Copyright 2025 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/first_run/first_run.h"
++
++#include "base/files/file_util.h"
++#include "base/path_service.h"
++#include "base/test/scoped_feature_list.h"
++#include "base/test/scoped_path_override.h"
++#include "base/values.h"
++#include "chrome/browser/browser_features.h"
++#include "chrome/browser/first_run/first_run_features.h"
++#include "chrome/common/chrome_paths.h"
++#include "testing/gtest/include/gtest/gtest.h"
++
++namespace first_run {
++
++namespace {
++
++constexpr char kUBlockOriginExtensionId[] = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
++
++}  // namespace
++
++class UBlockOriginInstallerTest : public testing::Test {
++ protected:
++  void SetUp() override {
++    // Create a temp directory for user data to satisfy first_run requirements.
++    ASSERT_TRUE(base::CreateNewTempDirectory("ublock_test", &temp_dir_));
++  }
++
++  void TearDown() override {
++    first_run::ResetCachedSentinelDataForTesting();
++    if (!temp_dir_.empty()) {
++      base::DeletePathRecursively(temp_dir_);
++    }
++    Test::TearDown();
++  }
++
++  first_run::ProcessInitialPreferencesResult ProcessPrefs(
++      MasterPrefs* out_prefs) {
++    return first_run::ProcessInitialPreferences(temp_dir_, nullptr, out_prefs);
++  }
++
++  bool ExtensionInList(const base::Value::List& extensions,
++                       const std::string& extension_id) {
++    for (const auto& ext : extensions) {
++      if (ext.is_string() && ext.GetString() == extension_id) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  base::FilePath temp_dir_;
++  base::ScopedPathOverride user_data_dir_override_{chrome::DIR_USER_DATA};
++};
++
++// Test that uBlock Origin is added when both features are enabled.
++TEST_F(UBlockOriginInstallerTest, AddsUBlockOriginWhenFeaturesEnabled) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeatures(
++      {features::kInitialExternalExtensions,
++       features::kDefaultExtensionUBlockOrigin},
++      {});
++
++  MasterPrefs prefs;
++  EXPECT_EQ(FIRST_RUN_PROCEED, ProcessPrefs(&prefs));
++
++  EXPECT_TRUE(ExtensionInList(prefs.initial_extensions,
++                              kUBlockOriginExtensionId))
++      << "uBlock Origin should be in initial_extensions when feature enabled";
++}
++
++// Test that uBlock Origin is NOT added when kDefaultExtensionUBlockOrigin
++// feature is disabled.
++TEST_F(UBlockOriginInstallerTest, DoesNotAddWhenUBlockFeatureDisabled) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeatures(
++      {features::kInitialExternalExtensions},
++      {features::kDefaultExtensionUBlockOrigin});
++
++  MasterPrefs prefs;
++  EXPECT_EQ(FIRST_RUN_PROCEED, ProcessPrefs(&prefs));
++
++  EXPECT_FALSE(ExtensionInList(prefs.initial_extensions,
++                               kUBlockOriginExtensionId))
++      << "uBlock Origin should NOT be in list when feature disabled";
++}
++
++// Test that uBlock Origin is NOT added when kInitialExternalExtensions
++// feature is disabled.
++TEST_F(UBlockOriginInstallerTest,
++       DoesNotAddWhenInitialExternalExtensionsDisabled) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeatures(
++      {features::kDefaultExtensionUBlockOrigin},
++      {features::kInitialExternalExtensions});
++
++  MasterPrefs prefs;
++  EXPECT_EQ(FIRST_RUN_PROCEED, ProcessPrefs(&prefs));
++
++  EXPECT_FALSE(ExtensionInList(prefs.initial_extensions,
++                               kUBlockOriginExtensionId))
++      << "uBlock Origin should NOT be added when external extensions disabled";
++}
++
++// Test that uBlock Origin is NOT duplicated if already present.
++TEST_F(UBlockOriginInstallerTest, DoesNotDuplicateIfAlreadyPresent) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeatures(
++      {features::kInitialExternalExtensions,
++       features::kDefaultExtensionUBlockOrigin},
++      {});
++
++  MasterPrefs prefs;
++  // Pre-populate with uBlock Origin.
++  prefs.initial_extensions.Append(kUBlockOriginExtensionId);
++
++  EXPECT_EQ(FIRST_RUN_PROCEED, ProcessPrefs(&prefs));
++
++  // Count how many times uBlock Origin appears.
++  int count = 0;
++  for (const auto& ext : prefs.initial_extensions) {
++    if (ext.is_string() && ext.GetString() == kUBlockOriginExtensionId) {
++      count++;
++    }
++  }
++
++  EXPECT_EQ(1, count)
++      << "uBlock Origin should only appear once (not duplicated)";
++}
++
++// Test that other extensions in the list are preserved.
++TEST_F(UBlockOriginInstallerTest, PreservesOtherExtensions) {
++  base::test::ScopedFeatureList feature_list;
++  feature_list.InitWithFeatures(
++      {features::kInitialExternalExtensions,
++       features::kDefaultExtensionUBlockOrigin},
++      {});
++
++  MasterPrefs prefs;
++  // Add a different extension first.
++  constexpr char kOtherExtensionId[] = "aaaabbbbccccddddeeeeffffgggghhhhii";
++  prefs.initial_extensions.Append(kOtherExtensionId);
++
++  EXPECT_EQ(FIRST_RUN_PROCEED, ProcessPrefs(&prefs));
++
++  // Both extensions should be present.
++  EXPECT_TRUE(ExtensionInList(prefs.initial_extensions, kOtherExtensionId))
++      << "Other extensions should be preserved";
++  EXPECT_TRUE(ExtensionInList(prefs.initial_extensions,
++                              kUBlockOriginExtensionId))
++      << "uBlock Origin should be added alongside other extensions";
++}
++
++}  // namespace first_run
+diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
+index e4214d67779dc..b55d997b962fc 100644
+--- a/chrome/test/BUILD.gn
++++ b/chrome/test/BUILD.gn
+@@ -8139,6 +8139,7 @@ test("unit_tests") {
+       "../browser/enterprise/signals/client_certificate_fetcher_unittest.cc",
+       "../browser/first_run/bookmark_importer_unittest.cc",
+       "../browser/first_run/first_run_unittest.cc",
++      "../browser/first_run/ublock_origin_installer_unittest.cc",
+       "../browser/hid/chrome_hid_delegate_unittest.cc",
+       "../browser/hid/hid_chooser_context_unittest.cc",
+       "../browser/hid/hid_connection_tracker_unittest.cc",
+-- 
+2.50.1
