@@ -3,3 +3,4 @@
 0003-tab-switcher-mru.patch
 0004-tab-switcher-tests.patch
 0005-ublock-origin-tests.patch
+0006-macos-sdk-test-compat.patch

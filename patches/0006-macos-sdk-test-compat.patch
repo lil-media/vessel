@@ -1,0 +1,37 @@
+From 09136e7d5d0a6fdd515a44be950224be581d5b09 Mon Sep 17 00:00:00 2001
+From: Adam Snodgrass <overra@gmail.com>
+Date: Fri, 9 Jan 2026 23:41:32 -0600
+Subject: [PATCH] Add macOS SDK workaround for image_unittest_util_apple.mm
+
+Add kCGImageByteOrder32Host compatibility workaround to allow
+browser_tests to build on macOS 15.5 SDK.
+
+Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
+---
+ ui/gfx/image/image_unittest_util_apple.mm | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/ui/gfx/image/image_unittest_util_apple.mm b/ui/gfx/image/image_unittest_util_apple.mm
+index 4a6e3016b082b..234c9b180faf8 100644
+--- a/ui/gfx/image/image_unittest_util_apple.mm
++++ b/ui/gfx/image/image_unittest_util_apple.mm
+@@ -6,6 +6,17 @@
+ 
+ #import <CoreGraphics/CoreGraphics.h>
+ 
++// Workaround: kCGImageByteOrder32Host was removed in newer macOS SDKs.
++// On little-endian systems (all Apple Silicon and Intel Macs), it equals
++// kCGImageByteOrder32Little.
++#ifndef kCGImageByteOrder32Host
++#if __LITTLE_ENDIAN__
++#define kCGImageByteOrder32Host kCGImageByteOrder32Little
++#else
++#define kCGImageByteOrder32Host kCGImageByteOrder32Big
++#endif
++#endif
++
+ #include "base/apple/scoped_cftyperef.h"
+ #include "base/bit_cast.h"
+ #include "build/build_config.h"
+-- 
+2.50.1
